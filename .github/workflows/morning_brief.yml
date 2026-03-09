@@ -1,0 +1,37 @@
+name: Morning Pulse
+
+on:
+  schedule:
+    # 07:00 UTC = 09:00 Athens (EEST, UTC+2)
+    - cron: "0 7 * * 1-5"   # weekdays only
+  workflow_dispatch:          # manual trigger from GitHub UI
+
+jobs:
+  send-morning-brief:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('requirements.txt') }}
+          restore-keys: ${{ runner.os }}-pip-
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Morning Pulse
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID:   ${{ secrets.TELEGRAM_CHAT_ID }}
+          NEWSAPI_KEY:        ${{ secrets.NEWSAPI_KEY }}
+        run: python main.py --brief morning
