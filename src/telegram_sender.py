@@ -43,9 +43,9 @@ def send_message(
     cid   = chat_id   or TELEGRAM_CHAT_ID
 
     if not token:
-        raise ValueError("TELEGRAM_BOT_TOKEN not set")
+        raise ValueError("TELEGRAM_BOT_TOKEN secret is not set in GitHub repo settings")
     if not cid:
-        raise ValueError("TELEGRAM_CHAT_ID not set")
+        raise ValueError("TELEGRAM_CHAT_ID secret is not set in GitHub repo settings")
 
     url     = TELEGRAM_API.format(token=token)
     success = True

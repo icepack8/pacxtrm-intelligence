@@ -30,7 +30,7 @@ TICKERS = {
     # Rates (yields as %)
     "US10Y":  "^TNX",
     "US2Y":   "^IRX",
-    "BUND10Y": "^EXXY",
+    "BUND10Y": "^EXXY",   # may be unavailable — handled gracefully
     # Commodities
     "GOLD":   "GC=F",
     "SILVER": "SI=F",
@@ -111,6 +111,9 @@ def fetch_all() -> dict:
 
     for label, yf_ticker in TICKERS.items():
         try:
+            if yf_ticker not in close.columns:
+                results[label] = {"price": None, "change_pct": None, "prev_close": None}
+                continue
             series = close[yf_ticker].dropna()
             if len(series) < 2:
                 results[label] = {"price": None, "change_pct": None, "prev_close": None}
