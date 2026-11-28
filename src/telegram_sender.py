@@ -32,7 +32,7 @@ def send_message(
     text: str,
     bot_token: Optional[str] = None,
     chat_id: Optional[str] = None,
-    parse_mode: str = "Markdown",
+    parse_mode: Optional[str] = "Markdown",
 ) -> bool:
     """
     Send `text` to `chat_id` using the given bot token.
@@ -54,9 +54,10 @@ def send_message(
         payload = {
             "chat_id":                  cid,
             "text":                     chunk,
-            "parse_mode":               parse_mode,
             "disable_web_page_preview": True,
         }
+        if parse_mode:
+            payload["parse_mode"] = parse_mode
         try:
             resp = requests.post(url, json=payload, timeout=15)
             resp.raise_for_status()
