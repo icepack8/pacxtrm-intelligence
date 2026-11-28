@@ -3,7 +3,7 @@ name: Morning Pulse
 on:
   schedule:
     # 07:00 UTC = 09:00 Athens (EEST, UTC+2)
-    - cron: "0 7 * * 1-5"   # weekdays only
+    - cron: "0 0 * * 1-5"   # weekdays only
   workflow_dispatch:          # manual trigger from GitHub UI
 
 jobs:
