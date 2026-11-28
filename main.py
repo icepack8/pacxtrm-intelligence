@@ -3,15 +3,15 @@ main.py
 Entry point for the Vantage Brief pipeline.
 
 Usage:
-  python main.py --brief morning    # Morning Pulse + Daily Crypto Report
-  python main.py --brief evening    # Evening Recap + Daily Crypto Report
+  python main.py --brief morning    # Morning Pulse + Daily Crypto Report (1x sehari)
+  python main.py --brief evening    # Evening Recap only
   python main.py --brief crypto     # Daily Crypto Report only
   python main.py --dry-run          # Print to stdout, don't send
 
 Environment variables required:
   TELEGRAM_BOT_TOKEN   — your Telegram bot token (from @BotFather)
   TELEGRAM_CHAT_ID     — your Telegram user/chat ID
-  NEWSAPI_KEY          — NewsAPI.org free tier key (optional, falls back to Reuters RSS)
+  NEWSAPI_KEY          — NewsAPI.org free tier key (optional, falls back to RSS)
 """
 
 import argparse
@@ -27,6 +27,7 @@ from src.crypto_daily_report import build_crypto_daily_report
 
 def run(brief_type: str, dry_run: bool = False):
     message = None
+    crypto_report = None
 
     if brief_type in ("morning", "evening"):
         print("[vantage] Fetching market data...")
@@ -44,17 +45,20 @@ def run(brief_type: str, dry_run: bool = False):
         else:
             message = format_evening_recap(data, articles, ts=ts)
 
-    print("[vantage] Building Daily Crypto Report...")
-    crypto_report = build_crypto_daily_report()
+    # Kirim Daily Crypto Report 1x sehari (ubah "morning" ke "evening" jika mau dikirim malam saja)
+    if brief_type in ("morning", "crypto"):
+        print("[vantage] Building Daily Crypto Report...")
+        crypto_report = build_crypto_daily_report()
 
     if dry_run:
         if message:
             print("\n" + "=" * 60)
             print(message)
             print("=" * 60)
-        print("\n" + "=" * 60)
-        print(crypto_report)
-        print("=" * 60)
+        if crypto_report:
+            print("\n" + "=" * 60)
+            print(crypto_report)
+            print("=" * 60)
         print("\n[dry-run] Message NOT sent.")
         return
 
@@ -63,11 +67,13 @@ def run(brief_type: str, dry_run: bool = False):
         print("[vantage] Sending market brief to Telegram...")
         ok = send_message(message)
 
-    print("[vantage] Sending Daily Crypto Report to Telegram...")
-    ok_crypto = send_message(crypto_report, parse_mode=None)
+    ok_crypto = True
+    if crypto_report:
+        print("[vantage] Sending Daily Crypto Report to Telegram...")
+        ok_crypto = send_message(crypto_report, parse_mode=None)
 
     if ok and ok_crypto:
-        print(f"[vantage] {brief_type.capitalize()} brief & crypto report sent successfully.")
+        print(f"[vantage] {brief_type.capitalize()} brief sent successfully.")
     else:
         print("[vantage] Failed to send one or more messages.")
         sys.exit(1)
