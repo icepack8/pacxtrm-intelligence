@@ -14,11 +14,25 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; PacxtrmBot/1.0)"}
 CAMPAIGN_KEYWORDS = (
     "usdt", "reward", "campaign", "prize", "event", "airdrop",
     "compete", "competition", "win", "bonus", "launchpool", "promo",
-    "trade", "giveaway", "pool", "hub",
+    "giveaway", "pool", "hub", "kickstarter", "candybomb", "fee",
 )
 
 
-def fetch_rss_items(url: str, limit: int = 3) -> list[dict]:
+def _clean_url(url: str) -> str:
+    """Buang parameter tracking utm_ agar link lebih rapi."""
+    if "utm_" in url:
+        return url.split("?")[0]
+    return url
+
+
+def _clean_gnews_title(title: str) -> str:
+    """Buang nama media di belakang tanda ' - ' dari judul Google News."""
+    if " - " in title:
+        return title.rsplit(" - ", 1)[0].strip()
+    return title.strip()
+
+
+def fetch_rss_items(url: str, limit: int = 3, strip_source: bool = False) -> list[dict]:
     """Ambil berita dari RSS tanpa perlu library tambahan."""
     try:
         res = requests.get(url, headers=HEADERS, timeout=15)
@@ -27,7 +41,9 @@ def fetch_rss_items(url: str, limit: int = 3) -> list[dict]:
         items = []
         for item in root.findall(".//item")[:limit]:
             title = (item.findtext("title") or "").strip()
-            link = (item.findtext("link") or "").strip()
+            link = _clean_url((item.findtext("link") or "").strip())
+            if strip_source:
+                title = _clean_gnews_title(title)
             if title and link:
                 items.append({"title": title, "link": link})
         return items
@@ -61,14 +77,14 @@ def _pick_campaigns(items: list[dict], limit: int = 1) -> list[dict]:
     return selected[:limit]
 
 
-def _fetch_exchange_rss_fallback(exchange_label: str, query_name: str, limit: int = 1) -> list[dict]:
-    """Fallback RSS untuk exchange jika API publik diblokir/kosong."""
+def _fetch_exchange_rss_fallback(exchange_label: str, custom_query: str, limit: int = 1) -> list[dict]:
+    """Fallback RSS dengan query ketat khusus campaign/pengumuman resmi."""
     url = (
         "https://news.google.com/rss/search?"
-        f"q={quote(query_name)}+(campaign+OR+reward+OR+USDT+OR+airdrop+OR+launchpool+OR+event)+when:3d"
+        f"q={quote(custom_query)}"
         "&hl=en-US&gl=US&ceid=US:en"
     )
-    items = fetch_rss_items(url, limit=limit)
+    items = fetch_rss_items(url, limit=limit, strip_source=True)
     return [
         {"exchange": exchange_label, "title": i["title"], "link": i["link"]}
         for i in items
@@ -76,7 +92,6 @@ def _fetch_exchange_rss_fallback(exchange_label: str, query_name: str, limit: in
 
 
 def fetch_bybit_campaigns(limit: int = 1) -> list[dict]:
-    """Ambil campaign/update resmi dari API Bybit v5."""
     url = "https://api.bybit.com/v5/announcements/index?locale=en-US&limit=10"
     try:
         res = requests.get(url, headers=HEADERS, timeout=10).json()
@@ -86,14 +101,25 @@ def fetch_bybit_campaigns(limit: int = 1) -> list[dict]:
             for r in rows
             if r.get("title") and r.get("url")
         ]
-        return _pick_campaigns(items, limit=limit)
+        if items:
+            return _pick_campaigns(items, limit=limit)
     except Exception as e:
         print(f"[crypto_daily_report] Bybit error: {e}")
-        return _fetch_exchange_rss_fallback("🟠ByBit", "Bybit", limit=limit)
+
+    query = (
+        'site:announcements.bybit.com ("USDT" OR "prize pool" OR "campaign" OR "launchpool" OR "event") when:7d'
+    )
+    res = _fetch_exchange_rss_fallback("🟠ByBit", query, limit=limit)
+    if res:
+        return res
+    return _fetch_exchange_rss_fallback(
+        "🟠ByBit",
+        'Bybit ("prize pool" OR "launchpool" OR "airdrop" OR "trading competition") -hack -lawsuit when:7d',
+        limit=limit,
+    )
 
 
 def fetch_okx_campaigns(limit: int = 1) -> list[dict]:
-    """Ambil campaign/update resmi dari API OKX v5."""
     url = "https://www.okx.com/api/v5/support/announcements"
     try:
         res = requests.get(url, headers=HEADERS, timeout=10).json()
@@ -109,11 +135,14 @@ def fetch_okx_campaigns(limit: int = 1) -> list[dict]:
             return picked
     except Exception as e:
         print(f"[crypto_daily_report] OKX error: {e}")
-    return _fetch_exchange_rss_fallback("⚫OKX", "OKX", limit=limit)
+    return _fetch_exchange_rss_fallback(
+        "⚫OKX",
+        'site:okx.com/help ("campaign" OR "USDT" OR "jumpstart" OR "reward") when:7d',
+        limit=limit,
+    )
 
 
 def fetch_bitget_campaigns(limit: int = 1) -> list[dict]:
-    """Ambil campaign/update resmi dari API Bitget v2."""
     url = "https://api.bitget.com/api/v2/public/annoucements?language=en_US&annType=competitions"
     try:
         res = requests.get(url, headers=HEADERS, timeout=10).json()
@@ -128,12 +157,19 @@ def fetch_bitget_campaigns(limit: int = 1) -> list[dict]:
             return picked
     except Exception as e:
         print(f"[crypto_daily_report] Bitget error: {e}")
-    return _fetch_exchange_rss_fallback("🟢Bitget", "Bitget", limit=limit)
+    return _fetch_exchange_rss_fallback(
+        "🟢Bitget",
+        'site:bitget.com/support/articles ("USDT" OR "launchpool" OR "candybomb" OR "campaign" OR "pool") -"How to" when:7d',
+        limit=limit,
+    )
 
 
 def fetch_mexc_campaigns(limit: int = 1) -> list[dict]:
-    """Ambil campaign/event MEXC via Google News RSS (bebas blokir Cloudflare)."""
-    return _fetch_exchange_rss_fallback("🔵MEXC", "MEXC", limit=limit)
+    return _fetch_exchange_rss_fallback(
+        "🔵MEXC",
+        'site:mexc.com/announcements ("USDT" OR "kickstarter" OR "launchpad" OR "airdrop" OR "event") -"Perpetual Contract" when:7d',
+        limit=limit,
+    )
 
 
 def fetch_all_competitor_campaigns() -> list[dict]:
@@ -148,7 +184,7 @@ def fetch_all_competitor_campaigns() -> list[dict]:
 def build_crypto_daily_report() -> str:
     today = datetime.now().strftime("%d %b %Y")
     global_news = fetch_rss_items(GLOBAL_RSS, limit=3)
-    local_news = fetch_rss_items(LOCAL_ID_RSS, limit=3)
+    local_news = fetch_rss_items(LOCAL_ID_RSS, limit=3, strip_source=True)
     campaigns = fetch_all_competitor_campaigns()
 
     lines = [
