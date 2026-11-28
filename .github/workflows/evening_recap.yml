@@ -3,7 +3,7 @@ name: Evening Recap
 on:
   schedule:
     # 21:30 UTC = 23:30 Athens (EEST, UTC+2)
-    - cron: "30 21 * * 1-5"  # weekdays only
+    - cron: "0 12 * * 1-5"  # weekdays only
   workflow_dispatch:           # manual trigger from GitHub UI
 
 jobs:
