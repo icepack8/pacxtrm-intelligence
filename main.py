@@ -3,8 +3,9 @@ main.py
 Entry point for the Vantage Brief pipeline.
 
 Usage:
-  python main.py --brief morning    # Morning Pulse
-  python main.py --brief evening    # Evening Recap
+  python main.py --brief morning    # Morning Pulse + Daily Crypto Report
+  python main.py --brief evening    # Evening Recap + Daily Crypto Report
+  python main.py --brief crypto     # Daily Crypto Report only
   python main.py --dry-run          # Print to stdout, don't send
 
 Environment variables required:
@@ -21,37 +22,54 @@ from src.market_data import fetch_all
 from src.news_scraper import fetch_headlines
 from src.brief_formatter import format_morning_pulse, format_evening_recap
 from src.telegram_sender import send_message
+from src.crypto_daily_report import build_crypto_daily_report
 
 
 def run(brief_type: str, dry_run: bool = False):
-    print(f"[vantage] Fetching market data...")
-    data = fetch_all()
+    message = None
 
-    hours = 14 if brief_type == "morning" else 12
-    print(f"[vantage] Fetching headlines (last {hours}h)...")
-    articles = fetch_headlines(hours=hours, max_results=20)
-    print(f"[vantage] Got {len(articles)} headlines")
+    if brief_type in ("morning", "evening"):
+        print("[vantage] Fetching market data...")
+        data = fetch_all()
 
-    ts = datetime.now(timezone.utc).strftime("%a %d %b %Y — %H:%M UTC")
+        hours = 14 if brief_type == "morning" else 12
+        print(f"[vantage] Fetching headlines (last {hours}h)...")
+        articles = fetch_headlines(hours=hours, max_results=20)
+        print(f"[vantage] Got {len(articles)} headlines")
 
-    if brief_type == "morning":
-        message = format_morning_pulse(data, articles, ts=ts)
-    else:
-        message = format_evening_recap(data, articles, ts=ts)
+        ts = datetime.now(timezone.utc).strftime("%a %d %b %Y — %H:%M UTC")
+
+        if brief_type == "morning":
+            message = format_morning_pulse(data, articles, ts=ts)
+        else:
+            message = format_evening_recap(data, articles, ts=ts)
+
+    print("[vantage] Building Daily Crypto Report...")
+    crypto_report = build_crypto_daily_report()
 
     if dry_run:
-        print("\n" + "="*60)
-        print(message)
-        print("="*60)
+        if message:
+            print("\n" + "=" * 60)
+            print(message)
+            print("=" * 60)
+        print("\n" + "=" * 60)
+        print(crypto_report)
+        print("=" * 60)
         print("\n[dry-run] Message NOT sent.")
         return
 
-    print("[vantage] Sending to Telegram...")
-    ok = send_message(message)
-    if ok:
-        print(f"[vantage] {brief_type.capitalize()} brief sent successfully.")
+    ok = True
+    if message:
+        print("[vantage] Sending market brief to Telegram...")
+        ok = send_message(message)
+
+    print("[vantage] Sending Daily Crypto Report to Telegram...")
+    ok_crypto = send_message(crypto_report, parse_mode=None)
+
+    if ok and ok_crypto:
+        print(f"[vantage] {brief_type.capitalize()} brief & crypto report sent successfully.")
     else:
-        print(f"[vantage] Failed to send brief.")
+        print("[vantage] Failed to send one or more messages.")
         sys.exit(1)
 
 
@@ -59,7 +77,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Vantage Brief — automated market intelligence")
     parser.add_argument(
         "--brief",
-        choices=["morning", "evening"],
+        choices=["morning", "evening", "crypto"],
         default="morning",
         help="Which brief to run (default: morning)",
     )
