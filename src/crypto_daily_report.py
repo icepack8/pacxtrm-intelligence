@@ -1,3 +1,6 @@
+import html
+import re
+import time
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from urllib.parse import quote
@@ -11,15 +14,43 @@ LOCAL_ID_RSS = (
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; PacxtrmBot/1.0)"}
 
+# Daftar akun X terverifikasi
+FOREIGN_EXCHANGES = [
+    {"label": "🔵BingX",  "handle": "BingXOfficial"},
+    {"label": "⚫OKX",    "handle": "okx"},
+    {"label": "🟢Bitget", "handle": "bitget"},
+    {"label": "🔷MEXC",   "handle": "MEXC_CST"},
+]
+
+LOCAL_ID_EXCHANGES = [
+    {"label": "🟦Indodax", "handle": "indodax"},
+    {"label": "🟨Triv",    "handle": "TrivExchange"},
+    {"label": "🟪OSL",     "handle": "OSL_ID"},
+    {"label": "⬜Pintu",   "handle": "PintuID"},
+]
+
+# Prioritas feed X gratis (FxTwitter utama + fallback mirror Nitter)
+X_RSS_ENDPOINTS = [
+    "https://fxtwitter.com/{handle}/feed.xml?count=10&safe=1",
+    "https://nitter.kareem.one/{handle}/rss",
+    "https://nitter.meowing.monster/{handle}/rss",
+    "https://shitter.thepixora.com/{handle}/rss",
+]
+
 CAMPAIGN_KEYWORDS = (
-    "usdt", "reward", "campaign", "prize", "event", "airdrop",
-    "compete", "competition", "win", "bonus", "launchpool", "promo",
-    "giveaway", "pool", "hub", "kickstarter", "candybomb", "fee",
+    # English
+    "usdt", "reward", "campaign", "prize", "event", "airdrop", "compete",
+    "competition", "win", "bonus", "launchpool", "launchpad", "promo",
+    "giveaway", "pool", "hub", "kickstarter", "candybomb", "listing",
+    "new feature", "product", "update", "launch", "earn", "staking",
+    # Indonesia
+    "hadiah", "kompetisi", "fitur", "cashback", "undian", "bagi-bagi",
+    "gratis", "diskon", "baru", "rilis", "trading", "koin baru", "token baru",
 )
 
 
 def _clean_url(url: str) -> str:
-    """Buang parameter tracking utm_ agar link lebih rapi."""
+    """Buang parameter tracking utm_ agar link berita lebih rapi."""
     if "utm_" in url:
         return url.split("?")[0]
     return url
@@ -30,6 +61,28 @@ def _clean_gnews_title(title: str) -> str:
     if " - " in title:
         return title.rsplit(" - ", 1)[0].strip()
     return title.strip()
+
+
+def _clean_tweet_text(raw: str, max_len: int = 160) -> str:
+    """Bersihkan tag HTML, link mentah t.co, dan spasi berlebih dari isi tweet."""
+    if not raw:
+        return ""
+    text = re.sub(r"<br\s*/?>", " ", raw, flags=re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html.unescape(text)
+    text = re.sub(r"https?://\S+", "", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > max_len:
+        text = text[: max_len - 1].rsplit(" ", 1)[0] + "…"
+    return text
+
+
+def _normalize_x_url(url: str, handle: str) -> str:
+    """Ubah link mirror (fxtwitter/nitter/twitter) menjadi link x.com bersih."""
+    match = re.search(r"/([^/]+/status/\d+)", url)
+    if match:
+        return f"https://x.com/{match.group(1)}"
+    return f"https://x.com/{handle}"
 
 
 def fetch_rss_items(url: str, limit: int = 3, strip_source: bool = False) -> list[dict]:
@@ -67,125 +120,77 @@ def translate_id_to_en(text: str) -> str:
         return ""
 
 
-def _pick_campaigns(items: list[dict], limit: int = 1) -> list[dict]:
-    """Prioritaskan judul yang mengandung kata kunci campaign/reward."""
+def fetch_x_latest_update(label: str, handle: str, limit: int = 1) -> list[dict]:
+    """Ambil postingan campaign/update terbaru dari akun X via RSS gratis."""
+    raw_posts = []
+
+    for template in X_RSS_ENDPOINTS:
+        feed_url = template.format(handle=handle)
+        try:
+            res = requests.get(feed_url, headers=HEADERS, timeout=12)
+            if res.status_code != 200 or b"<item>" not in res.content:
+                continue
+
+            root = ET.fromstring(res.content)
+            for item in root.findall(".//item")[:10]:
+                raw_title = (item.findtext("title") or "").strip()
+                raw_desc = (item.findtext("description") or "").strip()
+                raw_link = (item.findtext("link") or item.findtext("guid") or "").strip()
+
+                # Lewati retweet dan reply agar hanya ambil pengumuman asli akun
+                lower_title = raw_title.lower()
+                if (
+                    lower_title.startswith("rt by ")
+                    or lower_title.startswith("rt @")
+                    or lower_title.startswith("r to @")
+                    or lower_title.startswith("re @")
+                ):
+                    continue
+
+                clean_title = _clean_tweet_text(raw_title)
+                clean_desc = _clean_tweet_text(raw_desc)
+                # Pilih deskripsi jika judul terlalu pendek / cuma nama akun
+                text = clean_desc if (len(clean_title) < 25 and clean_desc) else (clean_title or clean_desc)
+
+                if text and raw_link:
+                    raw_posts.append({
+                        "exchange": label,
+                        "title": text,
+                        "link": _normalize_x_url(raw_link, handle),
+                    })
+
+            if raw_posts:
+                break
+        except Exception as e:
+            print(f"[crypto_daily_report] X feed error ({handle} via {feed_url}): {e}")
+
+    if not raw_posts:
+        return []
+
+    # Prioritaskan tweet yang mengandung kata kunci campaign/product update
     prioritized = [
-        item for item in items
-        if any(kw in item["title"].lower() for kw in CAMPAIGN_KEYWORDS)
+        p for p in raw_posts
+        if any(kw in p["title"].lower() for kw in CAMPAIGN_KEYWORDS)
     ]
-    selected = prioritized if prioritized else items
+    selected = prioritized if prioritized else raw_posts
     return selected[:limit]
 
 
-def _fetch_exchange_rss_fallback(exchange_label: str, custom_query: str, limit: int = 1) -> list[dict]:
-    """Fallback RSS dengan query ketat khusus campaign/pengumuman resmi."""
-    url = (
-        "https://news.google.com/rss/search?"
-        f"q={quote(custom_query)}"
-        "&hl=en-US&gl=US&ceid=US:en"
-    )
-    items = fetch_rss_items(url, limit=limit, strip_source=True)
-    return [
-        {"exchange": exchange_label, "title": i["title"], "link": i["link"]}
-        for i in items
-    ]
-
-
-def fetch_bybit_campaigns(limit: int = 1) -> list[dict]:
-    url = "https://api.bybit.com/v5/announcements/index?locale=en-US&limit=10"
-    try:
-        res = requests.get(url, headers=HEADERS, timeout=10).json()
-        rows = res.get("result", {}).get("list", [])
-        items = [
-            {"exchange": "🟠ByBit", "title": r["title"], "link": r["url"]}
-            for r in rows
-            if r.get("title") and r.get("url")
-        ]
-        if items:
-            return _pick_campaigns(items, limit=limit)
-    except Exception as e:
-        print(f"[crypto_daily_report] Bybit error: {e}")
-
-    query = (
-        'site:announcements.bybit.com ("USDT" OR "prize pool" OR "campaign" OR "launchpool" OR "event") when:7d'
-    )
-    res = _fetch_exchange_rss_fallback("🟠ByBit", query, limit=limit)
-    if res:
-        return res
-    return _fetch_exchange_rss_fallback(
-        "🟠ByBit",
-        'Bybit ("prize pool" OR "launchpool" OR "airdrop" OR "trading competition") -hack -lawsuit when:7d',
-        limit=limit,
-    )
-
-
-def fetch_okx_campaigns(limit: int = 1) -> list[dict]:
-    url = "https://www.okx.com/api/v5/support/announcements"
-    try:
-        res = requests.get(url, headers=HEADERS, timeout=10).json()
-        data = res.get("data", [])
-        details = data[0].get("details", []) if data else []
-        items = [
-            {"exchange": "⚫OKX", "title": r["title"], "link": r["url"]}
-            for r in details
-            if r.get("title") and r.get("url")
-        ]
-        picked = _pick_campaigns(items, limit=limit)
-        if picked:
-            return picked
-    except Exception as e:
-        print(f"[crypto_daily_report] OKX error: {e}")
-    return _fetch_exchange_rss_fallback(
-        "⚫OKX",
-        'site:okx.com/help ("campaign" OR "USDT" OR "jumpstart" OR "reward") when:7d',
-        limit=limit,
-    )
-
-
-def fetch_bitget_campaigns(limit: int = 1) -> list[dict]:
-    url = "https://api.bitget.com/api/v2/public/annoucements?language=en_US&annType=competitions"
-    try:
-        res = requests.get(url, headers=HEADERS, timeout=10).json()
-        rows = res.get("data", [])
-        items = [
-            {"exchange": "🟢Bitget", "title": r["annTitle"], "link": r["annUrl"]}
-            for r in rows
-            if r.get("annTitle") and r.get("annUrl")
-        ]
-        picked = _pick_campaigns(items, limit=limit)
-        if picked:
-            return picked
-    except Exception as e:
-        print(f"[crypto_daily_report] Bitget error: {e}")
-    return _fetch_exchange_rss_fallback(
-        "🟢Bitget",
-        'site:bitget.com/support/articles ("USDT" OR "launchpool" OR "candybomb" OR "campaign" OR "pool") -"How to" when:7d',
-        limit=limit,
-    )
-
-
-def fetch_mexc_campaigns(limit: int = 1) -> list[dict]:
-    return _fetch_exchange_rss_fallback(
-        "🔵MEXC",
-        'site:mexc.com/announcements ("USDT" OR "kickstarter" OR "launchpad" OR "airdrop" OR "event") -"Perpetual Contract" when:7d',
-        limit=limit,
-    )
-
-
-def fetch_all_competitor_campaigns() -> list[dict]:
-    campaigns = []
-    campaigns.extend(fetch_bybit_campaigns(limit=1))
-    campaigns.extend(fetch_mexc_campaigns(limit=1))
-    campaigns.extend(fetch_okx_campaigns(limit=1))
-    campaigns.extend(fetch_bitget_campaigns(limit=1))
-    return campaigns
+def fetch_exchange_group(exchanges: list[dict], per_exchange: int = 1) -> list[dict]:
+    results = []
+    for ex in exchanges:
+        posts = fetch_x_latest_update(ex["label"], ex["handle"], limit=per_exchange)
+        results.extend(posts)
+        time.sleep(0.5)  # jeda singkat agar tidak kena rate-limit
+    return results
 
 
 def build_crypto_daily_report() -> str:
     today = datetime.now().strftime("%d %b %Y")
     global_news = fetch_rss_items(GLOBAL_RSS, limit=3)
     local_news = fetch_rss_items(LOCAL_ID_RSS, limit=3, strip_source=True)
-    campaigns = fetch_all_competitor_campaigns()
+    foreign_campaigns = fetch_exchange_group(FOREIGN_EXCHANGES, per_exchange=1)
+    local_campaigns = fetch_exchange_group(LOCAL_ID_EXCHANGES, per_exchange=1)
 
     lines = [
         "Daily Report",
@@ -223,9 +228,15 @@ def build_crypto_daily_report() -> str:
         "",
     ]
 
-    if campaigns:
-        for c in campaigns:
-            lines.append(f"👀 {c['exchange']}: {c['title']}\n{c['link']}\n")
+    if foreign_campaigns or local_campaigns:
+        if foreign_campaigns:
+            lines.append("🌐 Global Exchanges")
+            for c in foreign_campaigns:
+                lines.append(f"👀 {c['exchange']}: {c['title']}\n{c['link']}\n")
+        if local_campaigns:
+            lines.append("🇮🇩 Local Exchanges Indonesia")
+            for c in local_campaigns:
+                lines.append(f"👀 {c['exchange']}: {c['title']}\n{c['link']}\n")
     else:
         lines.append("🔸 N/A")
 
